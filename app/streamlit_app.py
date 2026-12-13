@@ -306,23 +306,25 @@ with onglet_impact:
         if st.button("📥 Générer rapport PDF/JSON"):
             try:
                 with st.spinner("Génération du rapport…"):
-                    st.session_state["rapport"] = appeler_api(
-                        "POST", "/rapport/", {"module_modifie": module_modifie})
+                    # L'API enregistre l'auteur et la description : nœud Modification
+                    # dans Neo4j et champs du rapport dans MongoDB
+                    st.session_state["rapport"] = appeler_api("POST", "/rapport/", {
+                        "module_modifie": module_modifie,
+                        "auteur": simulation["auteur"],
+                        "description": simulation["description"],
+                    })
             except ErreurAPI as erreur:
                 st.error(f"❌ {erreur}")
 
         rapport = st.session_state.get("rapport")
         if rapport:
-            st.success(f"✅ Rapport enregistré dans MongoDB (id `{rapport['_id']}`) — "
+            st.success(f"✅ Rapport enregistré dans MongoDB (id `{rapport['_id']}`) et "
+                       f"modification `{rapport['modification_id']}` enregistrée dans Neo4j — "
                        f"{rapport['nb_tests_impactes']} tests à exécuter, "
                        f"{rapport['economie_pourcent']} % de temps économisé.")
-            # L'auteur et la description ne sont pas acceptés par l'API :
-            # on les ajoute uniquement au fichier téléchargé.
-            export = {**rapport, "auteur": simulation["auteur"],
-                      "description": simulation["description"]}
             st.download_button(
                 "💾 Télécharger le rapport JSON",
-                data=json.dumps(export, ensure_ascii=False, indent=2),
+                data=json.dumps(rapport, ensure_ascii=False, indent=2),
                 file_name=f"rapport_tia_{module_modifie}_{rapport['_id']}.json",
                 mime="application/json",
             )

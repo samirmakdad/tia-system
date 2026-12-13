@@ -34,6 +34,7 @@ L'interface Streamlit n'accède jamais directement aux bases : elle passe unique
 ```
 (:Exigence)-[:IMPLEMENTEE_DANS]->(:Module)-[:COUVERT_PAR]->(:CasDeTest)-[:A_DETECTE]->(:Bug)
                                  (:Module)-[:DEPEND_DE]->(:Module)      // sans cycle
+(:Modification {id, date, auteur, description})-[:TOUCHE]->(:Module)    // créé par POST /rapport/
 ```
 
 ### Structure du projet
@@ -59,7 +60,8 @@ tia-system/
 | POST    | `/impact/`              | Tests impactés par la modification d'un module (jusqu'à 5 niveaux) |
 | GET     | `/risque/`              | Score de risque (centralité) de chaque module                    |
 | GET     | `/historique/{test_id}` | Dernières exécutions d'un test                                   |
-| POST    | `/rapport/`             | Rapport d'économie de temps, enregistré dans MongoDB             |
+| POST    | `/rapport/`             | Rapport d'économie de temps (MongoDB) + nœud `Modification` (Neo4j) |
+| GET     | `/modifications/`       | Dernières modifications enregistrées, avec le module touché      |
 
 Documentation interactive : <http://localhost:8000/docs>
 

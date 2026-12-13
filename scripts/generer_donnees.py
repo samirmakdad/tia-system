@@ -353,8 +353,10 @@ def ecrire_neo4j(driver, donnees: dict, reset: bool) -> dict:
             database_=NEO4J_DATABASE,
         )
 
-    # Contraintes d'unicité : garantissent l'absence de doublons et accélèrent les MERGE
-    for label in ("Exigence", "Module", "CasDeTest", "Bug"):
+    # Contraintes d'unicité : garantissent l'absence de doublons et accélèrent les MERGE.
+    # « Modification » n'est pas générée ici : ses nœuds sont créés par l'API
+    # (POST /rapport/), mais la contrainte doit exister avant la première création.
+    for label in ("Exigence", "Module", "CasDeTest", "Bug", "Modification"):
         driver.execute_query(
             f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS "
             f"FOR (n:{label}) REQUIRE n.id IS UNIQUE",

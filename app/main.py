@@ -18,11 +18,12 @@ import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Path, Query
 from neo4j import GraphDatabase
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
@@ -106,6 +107,33 @@ ORDER BY m.nom
 
 CYPHER_TEST_EXISTE = "MATCH (t:CasDeTest {id: $test_id}) RETURN t.nom AS nom LIMIT 1"
 
+# Enregistre une modification de code (cahier des charges §6.1 / §6.2) :
+# (:Modification {id, date, auteur, description})-[:TOUCHE]->(:Module)
+# CREATE (et non MERGE) : chaque appel correspond à une nouvelle modification,
+# l'identifiant est unique (contrainte modification_id créée par generer_donnees.py).
+CYPHER_CREER_MODIFICATION = """
+MATCH (m:Module {nom: $module})
+CREATE (mo:Modification {id: $id, date: $date, auteur: $auteur, description: $description})
+CREATE (mo)-[:TOUCHE]->(m)
+RETURN mo.id AS id
+"""
+
+# Annulation (compensation) si le rapport n'a pas pu être enregistré dans MongoDB
+CYPHER_SUPPRIMER_MODIFICATION = "MATCH (mo:Modification {id: $id}) DETACH DELETE mo"
+
+# Dernières modifications, avec le module touché.
+# toString() convertit le DateTime Neo4j en texte ISO 8601 sérialisable en JSON.
+CYPHER_MODIFICATIONS = """
+MATCH (mo:Modification)-[:TOUCHE]->(m:Module)
+RETURN mo.id              AS id,
+       toString(mo.date)  AS date,
+       mo.auteur          AS auteur,
+       mo.description     AS description,
+       m.nom              AS module_touche
+ORDER BY mo.date DESC
+LIMIT $limite
+"""
+
 
 # ---------------------------------------------------------------------------
 # Modèles Pydantic (validation des entrées / documentation des sorties)
@@ -113,6 +141,30 @@ CYPHER_TEST_EXISTE = "MATCH (t:CasDeTest {id: $test_id}) RETURN t.nom AS nom LIM
 class RequeteModule(BaseModel):
     """Corps des requêtes POST /impact/ et POST /rapport/."""
     module_modifie: str = Field(..., min_length=1, examples=["Authentification"])
+
+
+class RequeteRapport(RequeteModule):
+    """Corps de POST /rapport/ : module modifié + qui a modifié et pourquoi."""
+    auteur: str | None = Field(None, max_length=100, examples=["Samir"])
+    description: str | None = Field(None, max_length=2000,
+                                    examples=["Refonte de la gestion des tokens JWT"])
+
+    @field_validator("auteur", "description")
+    @classmethod
+    def vide_vers_none(cls, valeur: str | None) -> str | None:
+        """Supprime les espaces ; une chaîne vide est enregistrée comme absente (null)."""
+        if valeur is None:
+            return None
+        valeur = valeur.strip()
+        return valeur or None
+
+
+class ModificationSortie(BaseModel):
+    id: str
+    date: str
+    auteur: str | None = None
+    description: str | None = None
+    module_touche: str
 
 
 class TestImpacte(BaseModel):
@@ -179,14 +231,15 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 # Fonctions utilitaires
 # ---------------------------------------------------------------------------
-def requete_neo4j(cypher: str, **params) -> list[dict[str, Any]]:
-    """Exécute une requête Cypher en lecture et retourne une liste de dictionnaires.
+def requete_neo4j(cypher: str, ecriture: bool = False, **params) -> list[dict[str, Any]]:
+    """Exécute une requête Cypher et retourne une liste de dictionnaires.
 
+    Par défaut en lecture ; ecriture=True pour les requêtes qui créent ou suppriment.
     Les erreurs de connexion sont traduites en 503 (service indisponible).
     """
     try:
         enregistrements, _, _ = app.state.neo4j.execute_query(
-            cypher, params, database_=NEO4J_DATABASE, routing_="r"
+            cypher, params, database_=NEO4J_DATABASE, routing_="w" if ecriture else "r"
         )
     except ServiceUnavailable as erreur:
         raise HTTPException(status_code=503, detail=f"Neo4j indisponible : {erreur}")
@@ -248,7 +301,7 @@ def accueil():
         "application": "Test Impact Analysis API",
         "documentation": "/docs",
         "endpoints": ["POST /impact/", "GET /risque/", "GET /historique/{test_id}",
-                      "POST /rapport/", "GET /modules/"],
+                      "POST /rapport/", "GET /modifications/", "GET /modules/"],
     }
 
 
@@ -317,21 +370,32 @@ def historique(
 
 
 @app.post("/rapport/", tags=["Analyse"])
-def rapport(requete: RequeteModule):
+def rapport(requete: RequeteRapport):
     """Rapport d'économie de temps pour une modification, sauvegardé dans MongoDB.
 
     Compare la durée de la suite complète à celle des seuls tests impactés.
+    Enregistre aussi la modification dans Neo4j :
+    (:Modification {id, date, auteur, description})-[:TOUCHE]->(:Module).
+    Le document MongoDB du rapport référence ce nœud via « modification_id ».
     """
-    tests = analyser_impact(requete.module_modifie)
+    module = requete.module_modifie.strip()
+    tests = analyser_impact(module)          # 404 si le module n'existe pas
     total = requete_neo4j(CYPHER_DUREE_TOTALE)[0]
+
+    # Identifiant lisible et unique : date + suffixe aléatoire
+    maintenant = datetime.now(timezone.utc)
+    modification_id = f"MODIF-{maintenant:%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
 
     duree_totale = float(total["duree_totale"])
     duree_impactee = float(sum(t["duree_sec"] for t in tests))
     economie = duree_totale - duree_impactee
 
     document = {
-        "module_modifie": requete.module_modifie.strip(),
-        "date": datetime.now(timezone.utc),
+        "module_modifie": module,
+        "modification_id": modification_id,
+        "auteur": requete.auteur,
+        "description": requete.description,
+        "date": maintenant,
         "nb_tests_total": total["nb_tests"],
         "nb_tests_impactes": len(tests),
         "nb_tests_evites": total["nb_tests"] - len(tests),
@@ -347,13 +411,33 @@ def rapport(requete: RequeteModule):
         "tests_impactes": tests,
     }
 
+    # 1) Neo4j : nœud Modification + relation TOUCHE vers le module modifié
+    requete_neo4j(CYPHER_CREER_MODIFICATION, ecriture=True, id=modification_id,
+                  date=maintenant, auteur=requete.auteur,
+                  description=requete.description, module=module)
+
+    # 2) MongoDB : le rapport. En cas d'échec, on supprime la modification créée
+    #    à l'étape 1 pour ne pas laisser un nœud Neo4j sans rapport associé.
     try:
         resultat = mongo_db()["rapports"].insert_one(document)
     except PyMongoError as erreur:
+        try:
+            requete_neo4j(CYPHER_SUPPRIMER_MODIFICATION, ecriture=True, id=modification_id)
+        except HTTPException:
+            pass  # Neo4j aussi en échec : l'erreur MongoDB reste la plus utile à remonter
         raise HTTPException(status_code=503, detail=f"MongoDB indisponible : {erreur}")
 
     document["_id"] = resultat.inserted_id
     return serialiser_mongo(document)
+
+
+@app.get("/modifications/", response_model=list[ModificationSortie], tags=["Historique"])
+def modifications(
+    limite: int = Query(20, ge=1, le=500, description="Nombre de modifications à retourner"),
+):
+    """Dernières modifications enregistrées (via POST /rapport/), de la plus récente
+    à la plus ancienne, avec le module touché."""
+    return requete_neo4j(CYPHER_MODIFICATIONS, limite=limite)
 
 
 @app.get("/modules/", response_model=list[Module], tags=["Référentiel"])
