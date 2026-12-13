@@ -1,0 +1,13 @@
+# Fichiers compilés Python
+__pycache__/
+*.pyc
+
+# Variables d'environnement / secrets
+.env
+
+# Environnements virtuels
+.venv/
+venv/
+
+# Configuration de l'éditeur
+.vscode/

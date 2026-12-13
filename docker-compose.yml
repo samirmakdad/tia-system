@@ -1,0 +1,59 @@
+# Pile complète du projet Test Impact Analysis
+#   docker compose up -d --build
+# Ports exposés sur la machine hôte : 7474 / 7687 (Neo4j), 27017 (MongoDB), 8000 (API)
+# ⚠ Arrêtez vos instances locales de Neo4j / MongoDB avant : mêmes ports.
+
+services:
+  neo4j:
+    image: neo4j:5-community
+    container_name: tia-neo4j
+    ports:
+      - "7474:7474"   # Neo4j Browser
+      - "7687:7687"   # protocole Bolt
+    environment:
+      - NEO4J_AUTH=neo4j/password123
+    volumes:
+      - neo4j_data:/data
+    # L'API ne démarre qu'une fois Neo4j prêt à répondre
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p password123 'RETURN 1' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  mongo:
+    image: mongo:7
+    container_name: tia-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  app:
+    build: .
+    container_name: tia-api
+    ports:
+      - "8000:8000"
+    # Dans le réseau Docker, les bases sont joignables par leur nom de service
+    environment:
+      - NEO4J_URI=neo4j://neo4j:7687
+      - NEO4J_USER=neo4j
+      - NEO4J_PASSWORD=password123
+      - MONGO_URI=mongodb://mongo:27017
+      - MONGO_DB=tia_db
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  neo4j_data:
+  mongo_data:

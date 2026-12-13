@@ -1,0 +1,7 @@
+fastapi>=0.115,<1.0
+uvicorn>=0.30
+streamlit>=1.50,<2.0
+neo4j>=5.20,<7.0
+pymongo>=4.8,<5.0
+pandas>=2.2
+requests>=2.32,<3.0
